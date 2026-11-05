@@ -6,6 +6,12 @@
 # for a bare k3s cluster. If you later want to update the model without
 # rebuilding the image, switch to a storageUri (S3/GCS/PVC) backed
 # InferenceService instead and pass --model_dir via container args.
+#
+# Model encapsulation: the container loads checkpoints/model.onnx (an ONNX
+# export of the trained classifier, produced by src/train.py alongside
+# model_scripted.pt) and runs it via onnxruntime -- see serving/inference.py.
+# ONNX keeps the serving runtime decoupled from the exact torch/TorchScript
+# version used at training time.
 apiVersion: serving.kserve.io/v1beta1
 kind: InferenceService
 metadata:

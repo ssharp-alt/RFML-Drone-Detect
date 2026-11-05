@@ -420,11 +420,31 @@ def main() -> None:
 
     # Export for serving.
     model.eval()
+    model.cpu()
     example_input = torch.zeros(1, 1, config.N_FFT, config.IQ_WINDOW_SAMPLES // config.HOP_LENGTH)
-    scripted = torch.jit.trace(model.cpu(), example_input)
+
+    scripted = torch.jit.trace(model, example_input)
     scripted.save(str(args.checkpoint_dir / "model_scripted.pt"))
-    (args.checkpoint_dir / "class_names.json").write_text(json.dumps(idx.class_names, indent=2))
     log.info("Saved TorchScript model to %s", args.checkpoint_dir / "model_scripted.pt")
+
+    # ONNX export: the format KServe serving actually loads (see
+    # serving/inference.py). Framework-independent model encapsulation --
+    # the serving container runs it via onnxruntime, decoupled from the
+    # training-time torch/torchscript version.
+    onnx_path = args.checkpoint_dir / "model.onnx"
+    torch.onnx.export(
+        model,
+        example_input,
+        str(onnx_path),
+        input_names=["spectrogram"],
+        output_names=["logits"],
+        dynamic_axes={"spectrogram": {0: "batch"}, "logits": {0: "batch"}},
+        opset_version=17,
+        dynamo=False,  # legacy TorchScript-based exporter: no onnxscript dependency, byte-identical to model_scripted.pt
+    )
+    log.info("Saved ONNX model to %s", onnx_path)
+
+    (args.checkpoint_dir / "class_names.json").write_text(json.dumps(idx.class_names, indent=2))
 
 
 if __name__ == "__main__":

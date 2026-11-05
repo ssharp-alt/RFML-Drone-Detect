@@ -5,8 +5,10 @@ __pycache__/
 checkpoints/*.pt
 checkpoints/*.pth
 checkpoints/*.ts
+checkpoints/*.onnx
 zip_url.txt
 ftp_credentials.json
 *.log
 *.dashboard_pid
 .claude/
+.pytest_cache/

@@ -28,8 +28,8 @@ on local disk.
 | `src/transforms.py` | IQ → normalized log-magnitude spectrogram (`torch.stft`), shared byte-for-byte between training and serving so preprocessing can't drift between the two. |
 | `src/model.py` | Compact ResNet-style CNN with adaptive pooling, so the classifier head tolerates some variation in spectrogram time-frame count. |
 | `src/dataset.py` | `Dataset` that reads `.pt` files from a local shard directory and yields `(spectrogram, label)`. |
-| `src/train.py` | Wires it all together: boustrophedon epoch loop, per-epoch quick eval on a small fixed stratified subset, a final full evaluation over the entire held-out 30%, checkpointing, and TorchScript export for serving. |
-| `serving/` | KServe custom-predictor artifacts (see below). |
+| `src/train.py` | Wires it all together: boustrophedon epoch loop, per-epoch quick eval on a small fixed stratified subset, a final full evaluation over the entire held-out 30%, checkpointing, and export for serving — both TorchScript (`model_scripted.pt`) and ONNX (`model.onnx`). |
+| `serving/` | KServe custom-predictor artifacts (see below). `inference.py` holds the decode/preprocess/predict logic (no `kserve` import, unit-testable); `predictor.py` is the thin KServe `Model` wrapper around it. |
 
 This was validated end-to-end against the live archive: the 70/30 split has
 **0 overlap** and the union of the two splits equals the full dataset;
@@ -90,14 +90,32 @@ Key flags (see `python -m src.train --help`):
   `.shard_cache/`, auto-deleted after the run).
 
 Outputs land in `checkpoints/`: `last.pt` / `best.pt` (state dicts, for
-resuming/inspection), `history.json`, `final_test_results.json`, and — the
-serving artifact — `model_scripted.pt` (TorchScript) + `class_names.json`.
+resuming/inspection), `history.json`, `final_test_results.json`, and the
+serving artifacts — `model_scripted.pt` (TorchScript) + `model.onnx` (ONNX,
+what the KServe deployment actually loads, via `onnxruntime`) +
+`class_names.json`.
 
 Class weights are computed from the train split's class distribution and
 passed to the loss (the archive is heavily imbalanced: `Noise` is ~50% of
 samples, `FutabaT7`/`Graupner` are ~4.5% each), and evaluation reports both
 raw and macro-averaged (per-class-mean) accuracy since raw accuracy is
 misleading under this imbalance.
+
+## Testing
+
+```
+.venv/Scripts/pip install -r requirements.txt
+.venv/Scripts/python.exe -m pytest tests/
+```
+
+`tests/test_onnx_export.py` validates that a model exported to ONNX
+produces output identical (to float32 rounding) to the live torch model,
+including under a dynamic batch size. `tests/test_inference.py` exercises
+`serving/inference.py` directly (no `kserve` import needed): request
+decoding (padding, truncation, base64 vs. flat-list, malformed input) and a
+full `predict_batch` pass through a freshly-exported ONNX model. These run
+in seconds on CPU and don't require the dataset, a trained checkpoint, or a
+cluster.
 
 ## Results (FTP-sourced run, 10 epochs, streaming mode)
 
@@ -119,16 +137,19 @@ against its checkpoint to backfill it (same deterministic test split, so
 this isn't re-evaluating on different data).
 
 Checkpoint used for serving: `checkpoints/best.pt` (epoch 9), exported to
-`checkpoints/model_scripted.pt`.
+`checkpoints/model_scripted.pt` and `checkpoints/model.onnx`.
 
 ## Deploying to KServe on k3s
 
 `serving/` contains **artifacts only** — build/push/apply are left to you (future work)
 since this work has no visibility into your cluster.
 
-1. Train first (produces `checkpoints/model_scripted.pt` + `class_names.json`,
+1. Train first (produces `checkpoints/model.onnx` + `class_names.json`,
    which the image bakes in — no object storage / storageUri needed, the
-   simplest option for a bare k3s cluster).
+   simplest option for a bare k3s cluster). The serving container loads
+   `model.onnx` via `onnxruntime`, not the TorchScript file — ONNX keeps the
+   serving runtime decoupled from the exact torch version used at training
+   time.
 2. Build the image from the project root:
    ```
    docker build -f serving/Dockerfile -t drone-rf-classifier:latest .
