@@ -9,7 +9,7 @@ Classifies drone/RC control-link IQ captures (`DJI`, `FutabaT14`, `FutabaT7`,
 dataset (© sgluege, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) —
 see attribution in `NOTICE`),
 
-**without ever storing the full ~125GB dataset locally**. Individual sample
+**Trained without ever storing the full ~125GB dataset locally**. Individual sample
 files are read on demand straight out of the remote zip via HTTP range
 requests, trained on, and discarded. This can be a road map for others to train models on large datasets without downloading everything..
 
