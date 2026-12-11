@@ -1,5 +1,4 @@
 kserve>=0.13,<0.15
-torch>=2.2
 numpy<2.0,>=1.26
 protobuf<5.0,>=4.25.4
 onnxruntime>=1.17,<1.32

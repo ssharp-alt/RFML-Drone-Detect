@@ -40,6 +40,7 @@ from . import config
 from .dataset import LocalShardDataset
 from .ftp_source import FTPIndex
 from .model import DroneRFClassifier
+from .onnx_export import export_iq_onnx
 from .remote_zip import RemoteZipIndex, SampleEntry
 from .shard_cache import ShardCache, boustrophedon_order
 from .streaming_dataset import StreamingDataset
@@ -428,20 +429,11 @@ def main() -> None:
     log.info("Saved TorchScript model to %s", args.checkpoint_dir / "model_scripted.pt")
 
     # ONNX export: the format KServe serving actually loads (see
-    # serving/inference.py). Framework-independent model encapsulation --
-    # the serving container runs it via onnxruntime, decoupled from the
-    # training-time torch/torchscript version.
+    # serving/inference.py). Takes raw IQ [batch, 2, IQ_WINDOW_SAMPLES] with
+    # the transforms.py spectrogram built into the graph (src/onnx_export.py),
+    # so serving needs only onnxruntime -- no torch.
     onnx_path = args.checkpoint_dir / "model.onnx"
-    torch.onnx.export(
-        model,
-        example_input,
-        str(onnx_path),
-        input_names=["spectrogram"],
-        output_names=["logits"],
-        dynamic_axes={"spectrogram": {0: "batch"}, "logits": {0: "batch"}},
-        opset_version=17,
-        dynamo=False,  # legacy TorchScript-based exporter: no onnxscript dependency, byte-identical to model_scripted.pt
-    )
+    export_iq_onnx(model, onnx_path)
     log.info("Saved ONNX model to %s", onnx_path)
 
     (args.checkpoint_dir / "class_names.json").write_text(json.dumps(idx.class_names, indent=2))

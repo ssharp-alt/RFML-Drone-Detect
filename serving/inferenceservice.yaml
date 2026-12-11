@@ -7,11 +7,10 @@
 # rebuilding the image, switch to a storageUri (S3/GCS/PVC) backed
 # InferenceService instead and pass --model_dir via container args.
 #
-# Model encapsulation: the container loads checkpoints/model.onnx (an ONNX
-# export of the trained classifier, produced by src/train.py alongside
-# model_scripted.pt) and runs it via onnxruntime -- see serving/inference.py.
-# ONNX keeps the serving runtime decoupled from the exact torch/TorchScript
-# version used at training time.
+# Model encapsulation: the container loads checkpoints/model.onnx and runs it
+# via onnxruntime -- see serving/inference.py. The ONNX model takes raw IQ
+# (float32 [batch, 2, 1048576]) with the spectrogram preprocessing built into
+# the graph (src/onnx_export.py), so the image contains no torch at all.
 apiVersion: serving.kserve.io/v1beta1
 kind: InferenceService
 metadata:

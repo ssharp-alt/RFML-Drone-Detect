@@ -25,7 +25,8 @@ on local disk.
 |---|---|
 | `src/remote_zip.py` | Reads only the zip's **central directory** (~2MB / 5 HTTP requests for this 125GB archive) to list all 17,744 sample files without downloading them. Produces a deterministic, **stratified 70/30 train/test split with zero overlap by construction** (each sample is assigned to exactly one output list), and stratified sharding of the train set. |
 | `src/shard_cache.py` | Ephemeral, disk-backed cache implementing a (ping-pong) shard schedule: shards are visited `1→2→3→4` on odd epochs and `4→3→2→1` on even epochs, so the shard downloaded last in one epoch is exactly the one needed first in the next — skipping that re-download. A background thread also prefetches the *next* shard while the current one trains, if there's disk headroom for two shards at once. The whole cache directory is deleted at the end of the run (or on crash, via `atexit`). |
-| `src/transforms.py` | IQ → normalized log-magnitude spectrogram (`torch.stft`), shared byte-for-byte between training and serving so preprocessing can't drift between the two. |
+| `src/transforms.py` | IQ → normalized log-magnitude spectrogram (`torch.stft`), used during training. |
+| `src/onnx_export.py` | Exports the classifier to ONNX with the `transforms.py` spectrogram built into the graph (as a DFT matmul, since complex `torch.stft` doesn't export). `model.onnx` takes **raw IQ**, so serving needs no torch. A test checks the two spectrogram implementations against each other. |
 | `src/model.py` | Compact ResNet-style CNN with adaptive pooling, so the classifier head tolerates some variation in spectrogram time-frame count. |
 | `src/dataset.py` | `Dataset` that reads `.pt` files from a local shard directory and yields `(spectrogram, label)`. |
 | `src/train.py` | Wires it all together: boustrophedon epoch loop, per-epoch quick eval on a small fixed stratified subset, a final full evaluation over the entire held-out 30%, checkpointing, and export for serving — both TorchScript (`model_scripted.pt`) and ONNX (`model.onnx`). |
@@ -91,9 +92,16 @@ Key flags (see `python -m src.train --help`):
 
 Outputs land in `checkpoints/`: `last.pt` / `best.pt` (state dicts, for
 resuming/inspection), `history.json`, `final_test_results.json`, and the
-serving artifacts — `model_scripted.pt` (TorchScript) + `model.onnx` (ONNX,
-what the KServe deployment actually loads, via `onnxruntime`) +
+serving artifacts — `model_scripted.pt` (TorchScript, spectrogram input) +
+`model.onnx` (ONNX, **raw IQ input** `iq: float32[batch, 2, 1048576]` → `logits:
+float32[batch, 7]`; what the KServe deployment loads, via `onnxruntime`) +
 `class_names.json`.
+
+To re-export `model.onnx` from an existing checkpoint without retraining:
+
+```
+.venv/Scripts/python.exe -m src.onnx_export --checkpoint checkpoints/best.pt
+```
 
 Class weights are computed from the train split's class distribution and
 passed to the loss (the archive is heavily imbalanced: `Noise` is ~50% of
@@ -108,12 +116,13 @@ misleading under this imbalance.
 .venv/Scripts/python.exe -m pytest tests/
 ```
 
-`tests/test_onnx_export.py` validates that a model exported to ONNX
-produces output identical (to float32 rounding) to the live torch model,
-including under a dynamic batch size. `tests/test_inference.py` exercises
+`tests/test_onnx_export.py` checks that the in-graph spectrogram matches
+`src/transforms.py` (at small and full size), that the exported IQ-input ONNX
+model matches the torch pipeline (`transforms.py` → classifier) end to end,
+and that it handles a dynamic batch size. `tests/test_inference.py` exercises
 `serving/inference.py` directly (no `kserve` import needed): request
 decoding (padding, truncation, base64 vs. flat-list, malformed input) and a
-full `predict_batch` pass through a freshly-exported ONNX model. These run
+full `predict_batch` pass through a freshly exported, full-size IQ-input ONNX model. These run
 in seconds on CPU and don't require the dataset, a trained checkpoint, or a
 cluster.
 
@@ -137,7 +146,9 @@ against its checkpoint to backfill it (same deterministic test split, so
 this isn't re-evaluating on different data).
 
 Checkpoint used for serving: `checkpoints/best.pt` (epoch 9), exported to
-`checkpoints/model_scripted.pt` and `checkpoints/model.onnx`.
+`checkpoints/model_scripted.pt` and `checkpoints/model.onnx`. On test
+captures, the IQ-input `model.onnx` gives the same predictions as the
+previous spectrogram-input export, with logits within about 1e-3.
 
 ## Deploying to KServe on k3s
 
@@ -147,9 +158,8 @@ since this work has no visibility into your cluster.
 1. Train first (produces `checkpoints/model.onnx` + `class_names.json`,
    which the image bakes in — no object storage / storageUri needed, the
    simplest option for a bare k3s cluster). The serving container loads
-   `model.onnx` via `onnxruntime`, not the TorchScript file — ONNX keeps the
-   serving runtime decoupled from the exact torch version used at training
-   time.
+   `model.onnx` via `onnxruntime`, not the TorchScript file. Since the ONNX
+   graph includes the preprocessing, the image installs no torch at all.
 2. Build the image from the project root:
    ```
    docker build -f serving/Dockerfile -t drone-rf-classifier:latest .

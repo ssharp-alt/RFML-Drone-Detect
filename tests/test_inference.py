@@ -1,7 +1,7 @@
 """Tests for serving/inference.py -- the kserve-free decode/predict logic
 behind the KServe predictor. Covers the request-decoding contract (padding,
 truncation, base64 vs. flat-list, malformed input) and a full predict_batch
-pass through a real (small) ONNX-exported model."""
+pass through a full-size IQ-input ONNX export (src/onnx_export.py)."""
 from __future__ import annotations
 
 import base64
@@ -9,11 +9,11 @@ import json
 
 import numpy as np
 import pytest
-import torch
 
 import inference
 from src import config
 from src.model import DroneRFClassifier
+from src.onnx_export import export_iq_onnx
 
 
 def test_decode_flat_list_exact_length():
@@ -21,8 +21,9 @@ def test_decode_flat_list_exact_length():
     flat = [float(i) for i in range(6)]  # 3 IQ pairs, well under target
     iq = inference.decode_instance(flat)
     assert iq.shape == (2, n)
-    assert torch.equal(iq[:, :3], torch.tensor([[0.0, 2.0, 4.0], [1.0, 3.0, 5.0]]))
-    assert torch.all(iq[:, 3:] == 0)  # zero-padded
+    assert iq.dtype == np.float32
+    assert np.array_equal(iq[:, :3], np.array([[0.0, 2.0, 4.0], [1.0, 3.0, 5.0]]))
+    assert np.all(iq[:, 3:] == 0)  # zero-padded
 
 
 def test_decode_base64():
@@ -30,7 +31,7 @@ def test_decode_base64():
     instance = {"iq_base64": base64.b64encode(raw).decode("ascii")}
     iq = inference.decode_instance(instance)
     assert iq.shape == (2, config.IQ_WINDOW_SAMPLES)
-    assert torch.allclose(iq[:, :2], torch.tensor([[1.0, 3.0], [2.0, 4.0]]))
+    assert np.allclose(iq[:, :2], np.array([[1.0, 3.0], [2.0, 4.0]]))
 
 
 def test_decode_truncates_long_capture():
@@ -53,14 +54,8 @@ def test_decode_rejects_empty():
 def test_predict_batch_end_to_end(tmp_path):
     class_names = ["A", "B", "C"]
     model = DroneRFClassifier(num_classes=len(class_names)).eval()
-    example_input = torch.zeros(1, 1, config.N_FFT, config.IQ_WINDOW_SAMPLES // config.HOP_LENGTH)
     model_dir = tmp_path
-    torch.onnx.export(
-        model, example_input, str(model_dir / "model.onnx"),
-        input_names=["spectrogram"], output_names=["logits"],
-        dynamic_axes={"spectrogram": {0: "batch"}, "logits": {0: "batch"}},
-        opset_version=17, dynamo=False,
-    )
+    export_iq_onnx(model, model_dir / "model.onnx")  # full-size IQ input, as served
     (model_dir / "class_names.json").write_text(json.dumps(class_names))
 
     session = inference.load_session(model_dir)
